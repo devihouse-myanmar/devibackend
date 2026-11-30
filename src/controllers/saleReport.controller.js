@@ -8,6 +8,56 @@ import CreditPerson from "../models/creditPersona.model.js";
 import { asyncErrorHandler } from "../utils/asyncErrorHandler.js";
 import { createDateFilter } from "../utils/dateFilter.utils.js";
 
+export const getEcommerceOrderSummary = asyncErrorHandler(async (req, res) => {
+  const { storefrontId } = req.query;
+  const filter = {
+    orderSource: "ecommerce",
+    isDeleted: false,
+    ...createDateFilter(req.query, "createdAt"),
+  };
+  if (storefrontId !== undefined) {
+    if (!mongoose.isObjectIdOrHexString(storefrontId)) {
+      throw new CustomError(400, "Invalid storefront ID format");
+    }
+    filter.storefrontId = new mongoose.Types.ObjectId(storefrontId);
+  }
+
+  const summary = { totalAmount: 0, totalPaid: 0, credit: 0, totalOrders: 0, orders: [] };
+  const orders = Order.find(filter)
+    .select("orderNumber createdAt customerInfo.name orderStatus paymentInfo.paymentStatus finalAmount paidAmount")
+    .sort({ createdAt: -1, _id: -1 })
+    .lean()
+    .cursor();
+
+  for await (const order of orders) {
+    summary.totalOrders += 1;
+    if (order.orderStatus === "cancelled") continue;
+
+    const paymentStatus = order.paymentInfo?.paymentStatus ?? "unpaid";
+    const amount = order.finalAmount ?? 0;
+    // Prepaid orders can have a paidAmount before verification.
+    const received = paymentStatus === "paid" ? (order.paidAmount ?? amount) : 0;
+    const balance = Math.max(0, amount - received);
+
+    summary.totalAmount += amount;
+    if (order.orderStatus === "completed") summary.totalPaid += received;
+    summary.credit += balance;
+    summary.orders.push({
+      _id: order._id,
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      customerName: order.customerInfo?.name ?? "",
+      orderStatus: order.orderStatus,
+      paymentStatus,
+      amount,
+      received,
+      balance,
+    });
+  }
+
+  res.json({ success: true, data: summary });
+});
+
 export const getSaleReportByStorefrontId = asyncErrorHandler(
   async (req, res, next) => {
     const { storefrontId, startDate, endDate } = req.query;

@@ -527,7 +527,7 @@ export const getOrders = asyncErrorHandler(async (req, res, next) => {
   }
   const order = await Order.findOne({ _id: orderId, isDeleted: false })
     .populate("storefrontId", "locationName locationCode")
-    .populate("ordersProducts.inventoryId", "productName productCode SKU")
+    .populate("ordersProducts.inventoryId", "productName productCode SKU color size")
     .populate("creditPersonId", "name phone address blacklist blacklistReason")
     .populate("soldBy", "name role");
 
@@ -1764,7 +1764,7 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
 export const updateOrderStatusAndPayment = asyncErrorHandler(
   async (req, res, next) => {
     const { orderId } = req.params;
-    const { orderStatus, paymentStatus, note } = req.body;
+    const { orderStatus, paymentStatus, note, stepBackFrom } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(orderId)) {
       return next(new CustomError(400, "Invalid order ID format"));
@@ -1785,6 +1785,7 @@ export const updateOrderStatusAndPayment = asyncErrorHandler(
             orderStatus,
             paymentStatus,
             note,
+            stepBackFrom,
             adminId: req.user?._id,
             session,
           });
@@ -1805,6 +1806,10 @@ export const updateOrderStatusAndPayment = asyncErrorHandler(
         message: "Order status updated successfully",
         data: order,
       });
+    }
+
+    if (stepBackFrom !== undefined) {
+      return next(new CustomError(400, "Only online orders can go back one step"));
     }
 
     if (orderStatus) {
@@ -1893,6 +1898,14 @@ const ECOMMERCE_STATUS_TRANSITIONS = {
   cancelled: [],
 };
 
+const ECOMMERCE_PREVIOUS_STATUS = new Map([
+  ["confirmed", "pending"],
+  ["packaged", "confirmed"],
+  ["dispatched", "packaged"],
+  ["shipped", "dispatched"],
+  ["delivered", "dispatched"],
+]);
+
 // Manual payment changes an admin may make (refunds happen automatically on cancel)
 const ECOMMERCE_PAYMENT_TRANSITIONS = {
   pending_verification: ["paid", "unpaid"], // slip verified / slip rejected
@@ -1912,6 +1925,7 @@ const updateEcommerceOrderStatus = async ({
   orderStatus,
   paymentStatus,
   note,
+  stepBackFrom,
   adminId,
   session,
 }) => {
@@ -1921,6 +1935,24 @@ const updateEcommerceOrderStatus = async ({
   }
 
   const currentStatus = order.orderStatus;
+
+  if (stepBackFrom !== undefined) {
+    if (orderStatus !== undefined || paymentStatus !== undefined || note !== undefined) {
+      throw new CustomError(400, "A step back can only change the order stage");
+    }
+    const previousStatus = ECOMMERCE_PREVIOUS_STATUS.get(stepBackFrom);
+    if (!previousStatus) {
+      throw new CustomError(400, "This order stage cannot go back");
+    }
+    if (currentStatus !== stepBackFrom) {
+      throw new CustomError(409, "Order progress changed. Refresh the order list and try again.", "ORDER_STATUS_CHANGED");
+    }
+
+    order.orderStatus = previousStatus;
+    await order.save({ session });
+    return order;
+  }
+
   const currentPayment = order.paymentInfo?.paymentStatus || "unpaid";
   const isStatusChange = Boolean(orderStatus) && orderStatus !== currentStatus;
   const isPaymentChange = Boolean(paymentStatus) && paymentStatus !== currentPayment;
