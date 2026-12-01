@@ -8,8 +8,12 @@ import { asyncErrorHandler } from "../utils/asyncErrorHandler.js";
 import CustomError from "../utils/customError.js";
 import { createDateFilter } from "../utils/dateFilter.utils.js";
 import { createStockAuditLog } from "../services/stockAuditLog.service.js";
-import { resolveUnitPrice } from "../utils/pricing.utils.js";
+import { getWholesalePrice, resolveUnitPrice } from "../utils/pricing.utils.js";
 import { deductStorefrontStock, requireMainStorefront } from "../services/sharedStock.service.js";
+
+const POS_ONLINE_METHODS = ["messenger", "viber", "tiktok"];
+const POS_ONLINE_PAYMENTS = ["cod", "cash_down"];
+const POS_ORDER_TYPES = ["all", "offline", "online"];
 
 // Create new order with ACID properties and stock deduction
 export const createOrder = asyncErrorHandler(async (req, res, next) => {
@@ -23,11 +27,22 @@ export const createOrder = asyncErrorHandler(async (req, res, next) => {
     paidAmount,
     paymentType = "paid",
     paymentMethod = "cash",
+    posOrderMethod,
     creditPersonId,
     orderDate,
     note,
   } = req.body;
   const soldBy = req.user._id;
+  const isOnline = posOrderMethod !== undefined;
+  if (isOnline && !POS_ONLINE_METHODS.includes(posOrderMethod)) {
+    throw new CustomError(400, "Select Messenger, Viber, or TikTok for an online POS order");
+  }
+  if (isOnline && (paymentType !== "paid" || !POS_ONLINE_PAYMENTS.includes(paymentMethod))) {
+    throw new CustomError(400, "Select COD or Cash Down for an online POS order");
+  }
+  if (!isOnline && POS_ONLINE_PAYMENTS.includes(paymentMethod)) {
+    throw new CustomError(400, "Select Messenger, Viber, or TikTok before recording COD or Cash Down");
+  }
 
   // Validate required fields
   if (!storefrontId) {
@@ -279,6 +294,9 @@ export const createOrder = asyncErrorHandler(async (req, res, next) => {
           if (calculatedFinalAmount < 0) {
             throw new CustomError(400, "Final amount cannot be negative");
           }
+          if (isOnline && Number(paidAmount) !== Number(calculatedFinalAmount)) {
+            throw new CustomError(400, "Online POS orders must be paid in full");
+          }
 
           // 4. Reserve quantity from the same stock rows used by online checkout.
           for (const product of validatedProducts) {
@@ -309,6 +327,10 @@ export const createOrder = asyncErrorHandler(async (req, res, next) => {
             paymentType: paymentType || "paid",
             paymentMethod: paymentMethod || "cash",
             orderStatus: "completed",
+            ...(isOnline && {
+              posOrderMethod,
+              paymentInfo: { paymentMethod, paymentStatus: "paid" },
+            }),
             soldBy,
             note: note || "",
           };
@@ -445,11 +467,27 @@ export const getAllOrders = asyncErrorHandler(async (req, res, next) => {
     orderSource,
     orderStatus,
     paymentStatus,
+    posOrderType,
+    posOrderMethod,
   } = req.query;
 
   // Add orderSource filter if provided (pos or ecommerce)
   if (orderSource !== undefined && orderSource !== "") {
     filter.orderSource = orderSource.trim().toLowerCase();
+  }
+  if (posOrderType !== undefined) {
+    if (!POS_ORDER_TYPES.includes(posOrderType) || (filter.orderSource && filter.orderSource !== "pos")) {
+      throw new CustomError(400, "Invalid POS order type");
+    }
+    filter.orderSource = { $in: ["pos", null] };
+    if (posOrderType === "offline") filter.posOrderMethod = null;
+    if (posOrderType === "online") filter.posOrderMethod = { $in: POS_ONLINE_METHODS };
+  }
+  if (posOrderMethod !== undefined) {
+    if (posOrderType !== "online" || !POS_ONLINE_METHODS.includes(posOrderMethod)) {
+      throw new CustomError(400, "Invalid online POS order method");
+    }
+    filter.posOrderMethod = posOrderMethod;
   }
 
   // Add orderStatus filter if provided
@@ -490,7 +528,14 @@ export const getAllOrders = asyncErrorHandler(async (req, res, next) => {
   if (paymentMethod !== undefined && paymentMethod !== "") {
     // Common payment methods: cash, card, bank_transfer, mobile_payment, etc.
     // Use case-insensitive regex to match both 'foc' and 'FOC' etc.
-    filter.paymentMethod = new RegExp(`^${paymentMethod.trim()}$`, "i");
+    if (posOrderType === "online") {
+      if (!POS_ONLINE_PAYMENTS.includes(paymentMethod)) {
+        throw new CustomError(400, "Invalid online POS payment method");
+      }
+      filter.paymentMethod = paymentMethod;
+    } else {
+      filter.paymentMethod = new RegExp(`^${paymentMethod.trim()}$`, "i");
+    }
   }
 
   // Add date range filter using dateFilter utility
@@ -527,7 +572,10 @@ export const getOrders = asyncErrorHandler(async (req, res, next) => {
   }
   const order = await Order.findOne({ _id: orderId, isDeleted: false })
     .populate("storefrontId", "locationName locationCode")
-    .populate("ordersProducts.inventoryId", "productName productCode SKU color size")
+    .populate(
+      "ordersProducts.inventoryId",
+      "productName productCode SKU color size category sellingPrice wholesalePrices",
+    )
     .populate("creditPersonId", "name phone address blacklist blacklistReason")
     .populate("soldBy", "name role");
 
@@ -1387,6 +1435,32 @@ export const hardDeleteOrder = asyncErrorHandler(async (req, res, next) => {
   });
 });
 
+const roundPosMoney = (value) => Math.round(value * 100) / 100;
+
+function getOnlinePOSEditTotal({ order, finalSubTotal, numTax, numDiscount, markupAmount, subTotal, finalAmount }) {
+  const savedBase = Math.max(0, (order.subTotal ?? 0) + numTax - (order.discount ?? 0));
+  const savedAdjustment = roundPosMoney(order.finalAmount - savedBase);
+  // POS checkout rounded the discounted total to whole MMK. Larger positive differences are sale markup.
+  const rounding = Math.abs(savedAdjustment) <= 0.5 ? savedAdjustment : 0;
+  const markup = Number(markupAmount ?? (savedAdjustment > 0.5 ? savedAdjustment : 0));
+  if (![numDiscount, markup].every((value) => Number.isFinite(value) && value >= 0)) {
+    throw new CustomError(400, "Discount and markup must be non-negative amounts");
+  }
+
+  const total = roundPosMoney(Math.max(0, finalSubTotal + numTax - numDiscount + markup + rounding));
+  if (order.paymentInfo.paymentStatus === "paid" && total !== roundPosMoney(order.finalAmount)) {
+    throw new CustomError(409, "A paid online order must keep its original total");
+  }
+  if (
+    (subTotal != null && roundPosMoney(Number(subTotal)) !== roundPosMoney(finalSubTotal)) ||
+    (finalAmount != null && roundPosMoney(Number(finalAmount)) !== total)
+  ) {
+    throw new CustomError(409, "The order total changed. Reload the order before saving.");
+  }
+
+  return order.paymentInfo.paymentStatus === "paid" ? order.finalAmount : total;
+}
+
 // Update entire order (full POS-style edit)
 export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
   const { orderId } = req.params;
@@ -1394,11 +1468,14 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
     ordersProducts,
     subTotal,
     tax = 0,
-    discount = 0,
+    discount,
     finalAmount,
     paidAmount,
     paymentType,
     paymentMethod,
+    posOrderMethod,
+    expectedUpdatedAt,
+    markupAmount,
     creditPersonId,
     note,
     orderDate,
@@ -1417,13 +1494,13 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
   // Validate each product
   for (let i = 0; i < ordersProducts.length; i++) {
     const item = ordersProducts[i];
-    if (!item.inventoryId) {
+    if (!item?.inventoryId) {
       return next(new CustomError(400, `Product at index ${i}: Inventory ID is required`));
     }
     if (!mongoose.Types.ObjectId.isValid(item.inventoryId)) {
       return next(new CustomError(400, `Product at index ${i}: Invalid inventory ID format`));
     }
-    if (!item.quantity || Number(item.quantity) < 1) {
+    if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) < 1) {
       return next(new CustomError(400, `Product at index ${i}: Quantity must be at least 1`));
     }
   }
@@ -1442,10 +1519,15 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
     return next(new CustomError(400, "Paid amount cannot be negative"));
   }
 
+  const expectedUpdateTime = typeof expectedUpdatedAt === "string" ? Date.parse(expectedUpdatedAt) : NaN;
+  if (expectedUpdatedAt !== undefined && !Number.isFinite(expectedUpdateTime)) {
+    return next(new CustomError(400, "Invalid order update timestamp"));
+  }
+
   const session = await mongoose.startSession();
 
   try {
-    await session.withTransaction(async () => {
+    const updatedOrder = await session.withTransaction(async () => {
       // 1. Validate order exists and is not deleted
       const order = await Order.findById(orderId).session(session);
       if (!order) {
@@ -1453,6 +1535,29 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
       }
       if (order.isDeleted) {
         throw new CustomError(400, "Cannot update deleted order");
+      }
+
+      if (order.orderSource === "ecommerce" || order.orderStatus === "cancelled") {
+        throw new CustomError(400, "This order cannot be edited through POS checkout");
+      }
+
+      const wasOnline = Boolean(order.posOrderMethod);
+      const isOnline = posOrderMethod !== undefined ? Boolean(posOrderMethod) : wasOnline;
+      if (expectedUpdatedAt !== undefined && order.updatedAt?.getTime() !== expectedUpdateTime) {
+        throw new CustomError(409, "This order changed while you were editing it. Reload it before saving.");
+      }
+
+      const targetPosOrderMethod = isOnline ? (posOrderMethod ?? order.posOrderMethod) : null;
+      const targetPaymentMethod = paymentMethod ?? order.paymentMethod;
+      if (isOnline) {
+        if (!POS_ONLINE_METHODS.includes(targetPosOrderMethod)) {
+          throw new CustomError(400, "Select Messenger, Viber, or TikTok for an online POS order");
+        }
+        if (!POS_ONLINE_PAYMENTS.includes(targetPaymentMethod) || (paymentType !== undefined && paymentType !== "paid")) {
+          throw new CustomError(400, "Select COD or Cash Down for an online POS order");
+        }
+      } else if (POS_ONLINE_PAYMENTS.includes(targetPaymentMethod)) {
+        throw new CustomError(400, "Select Messenger, Viber, or TikTok before recording COD or Cash Down");
       }
 
       const storefrontId = order.storefrontId;
@@ -1547,32 +1652,15 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
         const delta = newQty - oldQty;
 
         if (delta > 0) {
-          // Additional quantity needed -> Deduct from StorefrontInventory (FIFO)
           const invItem = inventoryMap.get(idStr);
-          const productLabel = invItem
-            ? `${invItem.productCode} (${invItem.productName})`
-            : idStr;
-
-          const stockRecord = await StorefrontInventory.findOne(
-            {
-              inventoryId: new mongoose.Types.ObjectId(idStr),
-              storefrontId: new mongoose.Types.ObjectId(storefrontId),
-            },
-            null,
-            { session },
-          );
-
-          const available = stockRecord?.quantity || 0;
-          if (!stockRecord || available < delta) {
-            throw new CustomError(
-              400,
-              `Insufficient stock for product '${productLabel}'. Available: ${available}, Additional requested: ${delta}`,
-            );
-          }
-
-          stockRecord.quantity -= delta;
-          stockRecord.lastUpdated = new Date();
-          await stockRecord.save({ session });
+          await deductStorefrontStock({
+            storefrontId,
+            inventoryId: invItem._id,
+            quantity: delta,
+            session,
+            productLabel: `${invItem.productCode} (${invItem.productName})`,
+            status: isOnline ? 409 : 400,
+          });
         } else if (delta < 0) {
           // Quantity reduced -> Restore stock to StorefrontInventory
           const restoreQty = Math.abs(delta);
@@ -1633,7 +1721,16 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
         let originalUnitPrice = null;
         let itemDiscount = null;
 
-        if (
+        if (isOnline && oldItem) {
+          originalUnitPrice = oldItem.originalUnitPrice ?? null;
+          itemDiscount = oldItem.itemDiscount ?? null;
+          const retailPrice = Math.max(0, (originalUnitPrice ?? oldItem.unitPrice) - (itemDiscount?.amount ?? 0));
+          const wholesalePrice = getWholesalePrice(invItem, qty);
+          unitPrice = qty === oldItem.quantity
+            ? oldItem.unitPrice
+            : Math.min(retailPrice, wholesalePrice ?? retailPrice);
+        } else if (
+          !isOnline &&
           incomingItem &&
           incomingItem.unitPrice !== undefined &&
           incomingItem.unitPrice !== null
@@ -1665,6 +1762,14 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
           itemDiscount = pricing.itemDiscount;
         }
 
+        if (
+          isOnline &&
+          incomingItem?.unitPrice != null &&
+          roundPosMoney(Number(incomingItem.unitPrice)) !== roundPosMoney(unitPrice)
+        ) {
+          throw new CustomError(409, "A product price changed. Reload the order before saving.");
+        }
+
         const buyingPrice =
           oldItem?.buyingPrice ?? (invItem.buyingPrice || 0);
 
@@ -1681,23 +1786,16 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
       }
 
       // 7. Calculate financial totals
-      const finalSubTotal =
-        subTotal !== undefined && subTotal !== null
-          ? Number(subTotal)
-          : calculatedSubTotal;
-      const numTax = tax !== undefined && tax !== null ? Number(tax) : (order.tax || 0);
-      const numDiscount =
-        discount !== undefined && discount !== null
-          ? Number(discount)
-          : (order.discount || 0);
-      const calculatedFinalAmount =
-        finalAmount !== undefined && finalAmount !== null
-          ? Number(finalAmount)
-          : Math.max(0, finalSubTotal + numTax - numDiscount);
-      const numPaidAmount =
-        paidAmount !== undefined && paidAmount !== null
-          ? Number(paidAmount)
-          : order.paidAmount;
+      const finalSubTotal = Number(subTotal ?? calculatedSubTotal);
+      const numTax = Number(tax ?? order.tax ?? 0);
+      const numDiscount = Number(discount === null ? (order.discount ?? 0) : (discount ?? 0));
+      const numMarkup = Number(markupAmount ?? 0);
+      const calculatedFinalAmount = Number(
+        finalAmount ?? Math.max(0, finalSubTotal + numTax - numDiscount + numMarkup)
+      );
+      const numPaidAmount = isOnline
+        ? calculatedFinalAmount
+        : Number(paidAmount ?? order.paidAmount);
 
       order.ordersProducts = updatedOrdersProducts;
       order.subTotal = finalSubTotal;
@@ -1707,8 +1805,28 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
       order.paidAmount = numPaidAmount;
       order.extraChange = Math.max(0, numPaidAmount - calculatedFinalAmount);
 
-      if (paymentType) order.paymentType = paymentType;
-      if (paymentMethod) order.paymentMethod = paymentMethod;
+      if (isOnline) {
+        order.posOrderMethod = targetPosOrderMethod;
+        order.paymentType = "paid";
+        order.paymentMethod = targetPaymentMethod;
+        order.orderStatus = "completed";
+        order.paymentInfo = {
+          ...(order.paymentInfo || {}),
+          paymentMethod: targetPaymentMethod,
+          paymentStatus: "paid",
+        };
+      } else {
+        order.posOrderMethod = null;
+        if (paymentType) order.paymentType = paymentType;
+        if (paymentMethod) order.paymentMethod = paymentMethod;
+        if (wasOnline) {
+          order.paymentInfo = {
+            ...(order.paymentInfo || {}),
+            paymentMethod: order.paymentType === "credit" ? "credit" : "cash",
+            paymentStatus: order.paymentType === "credit" ? "unpaid" : "paid",
+          };
+        }
+      }
       if (note !== undefined) order.note = note;
       if (creditPersonId !== undefined) {
         order.creditPersonId = normalizedCreditPersonId;
@@ -1737,11 +1855,13 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
       await order.populate("creditPersonId", "name phone address");
       await order.populate("soldBy", "name role");
 
-      res.status(200).json({
-        success: true,
-        message: "Order updated successfully",
-        data: order,
-      });
+      return order;
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Order updated successfully",
+      data: updatedOrder,
     });
   } catch (error) {
     if (error instanceof CustomError) {

@@ -2,6 +2,7 @@ import express from "express";
 import {
   getSaleReportByStorefrontId,
   getEcommerceOrderSummary,
+  getOnlineOrderSummary,
   getPaymentMethodReportByStorefrontId,
   getCreditSaleReportByStorefrontId,
   getProductSalesReportByStorefrontId,
@@ -27,6 +28,13 @@ router.get(
   protect,
   permissionGranted("owner", "admin", "cashier", "warehouse"),
   getEcommerceOrderSummary
+);
+
+router.get(
+  "/sale-report/online-orders",
+  protect,
+  permissionGranted("owner", "admin", "cashier", "warehouse"),
+  getOnlineOrderSummary
 );
 
 // Payment method breakdown report for storefront or all storefronts (paid orders only)

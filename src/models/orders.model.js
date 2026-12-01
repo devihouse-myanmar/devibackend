@@ -108,6 +108,11 @@ const orderSchema = new mongoose.Schema(
       },
       default: "pos",
     },
+    posOrderMethod: {
+      type: String,
+      enum: ["messenger", "viber", "tiktok", null],
+      default: null,
+    },
     orderStatus: {
       type: String,
       enum: {

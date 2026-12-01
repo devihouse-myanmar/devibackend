@@ -58,6 +58,54 @@ export const getEcommerceOrderSummary = asyncErrorHandler(async (req, res) => {
   res.json({ success: true, data: summary });
 });
 
+export const getOnlineOrderSummary = asyncErrorHandler(async (req, res) => {
+  const { storefrontId } = req.query;
+  const filter = {
+    orderSource: "pos",
+    posOrderMethod: { $in: ["messenger", "viber"] },
+    isDeleted: false,
+    ...createDateFilter(req.query, "createdAt"),
+  };
+  if (storefrontId !== undefined) {
+    if (!mongoose.isObjectIdOrHexString(storefrontId)) {
+      throw new CustomError(400, "Invalid storefront ID format");
+    }
+    filter.storefrontId = new mongoose.Types.ObjectId(storefrontId);
+  }
+
+  const summary = { totalAmount: 0, codAmount: 0, paidAmount: 0, totalOrders: 0, orders: [] };
+  const orders = Order.find(filter)
+    .select("orderNumber createdAt posOrderMethod orderStatus paymentMethod paymentInfo.paymentStatus finalAmount paidAmount")
+    .sort({ createdAt: -1, _id: -1 })
+    .lean()
+    .cursor();
+
+  for await (const order of orders) {
+    summary.totalOrders += 1;
+    if (order.orderStatus === "cancelled") continue;
+
+    const amount = order.finalAmount ?? 0;
+    const paymentStatus = order.paymentInfo?.paymentStatus ?? "unpaid";
+    const paidAmount = paymentStatus === "paid" ? (order.paidAmount ?? 0) : 0;
+
+    summary.totalAmount += amount;
+    if (order.paymentMethod === "cod") summary.codAmount += amount;
+    summary.paidAmount += paidAmount;
+    summary.orders.push({
+      _id: order._id,
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      posOrderMethod: order.posOrderMethod,
+      paymentMethod: order.paymentMethod,
+      paymentStatus,
+      amount,
+      paidAmount,
+    });
+  }
+
+  res.json({ success: true, data: summary });
+});
+
 export const getSaleReportByStorefrontId = asyncErrorHandler(
   async (req, res, next) => {
     const { storefrontId, startDate, endDate } = req.query;
