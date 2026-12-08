@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
 
+export const POS_ONLINE_METHODS = ["messenger", "viber", "tiktok"];
+
 const orderProductsSchema = new mongoose.Schema({
   inventoryId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -110,7 +112,7 @@ const orderSchema = new mongoose.Schema(
     },
     posOrderMethod: {
       type: String,
-      enum: ["messenger", "viber", "tiktok", null],
+      enum: [...POS_ONLINE_METHODS, null],
       default: null,
     },
     orderStatus: {

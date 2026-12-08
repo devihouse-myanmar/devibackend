@@ -2,11 +2,16 @@
 import mongoose from "mongoose";
 import CustomError from "../utils/customError.js";
 import LocationProfile from "../models/locationProfile.model.js";
-import Order from "../models/orders.model.js";
+import Order, { POS_ONLINE_METHODS } from "../models/orders.model.js";
 import CreditRecord from "../models/creditRecord.model.js";
 import CreditPerson from "../models/creditPersona.model.js";
 import { asyncErrorHandler } from "../utils/asyncErrorHandler.js";
 import { createDateFilter } from "../utils/dateFilter.utils.js";
+
+const onlinePosOrderFilter = {
+  orderSource: { $in: ["pos", null] },
+  posOrderMethod: { $in: POS_ONLINE_METHODS },
+};
 
 export const getEcommerceOrderSummary = asyncErrorHandler(async (req, res) => {
   const { storefrontId } = req.query;
@@ -61,8 +66,7 @@ export const getEcommerceOrderSummary = asyncErrorHandler(async (req, res) => {
 export const getOnlineOrderSummary = asyncErrorHandler(async (req, res) => {
   const { storefrontId } = req.query;
   const filter = {
-    orderSource: "pos",
-    posOrderMethod: { $in: ["messenger", "viber"] },
+    ...onlinePosOrderFilter,
     isDeleted: false,
     ...createDateFilter(req.query, "createdAt"),
   };
@@ -793,68 +797,38 @@ export const getCreditSaleReportByStorefrontId = asyncErrorHandler(
   }
 );
 
+async function getProductSalesScope(query) {
+  const { storefrontId } = query;
+  const filter = {
+    isDeleted: false,
+    paymentMethod: { $not: /^foc/i },
+    $or: [
+      { orderStatus: "completed" },
+      // Online POS checkout deducts stock, including legacy unpaid COD orders.
+      { ...onlinePosOrderFilter, orderStatus: { $ne: "cancelled" } },
+    ],
+    ...createDateFilter(query, "createdAt"),
+  };
+  if (!storefrontId) return { filter, storefront: null };
+
+  if (!mongoose.isObjectIdOrHexString(storefrontId)) {
+    throw new CustomError(400, "Invalid storefront ID format");
+  }
+  const storefront = await LocationProfile.findOne({
+    _id: storefrontId,
+    type: "storefront",
+    isDeleted: false,
+  }).select("locationName locationCode").lean();
+  if (!storefront) throw new CustomError(404, "Storefront not found");
+
+  filter.storefrontId = storefront._id;
+  return { filter, storefront };
+}
+
 // Get product/stock sales statistics for a specific storefront or all storefronts
 export const getProductSalesReportByStorefrontId = asyncErrorHandler(
-  async (req, res, next) => {
-    const { storefrontId } = req.query;
-
-    let storefront = null;
-
-    // If storefrontId is provided, validate and fetch storefront
-    if (storefrontId) {
-      // Validate storefrontId
-      if (!mongoose.Types.ObjectId.isValid(storefrontId)) {
-        return next(new CustomError(400, "Invalid storefront ID format"));
-      }
-
-      // Validate storefront exists
-      storefront = await LocationProfile.findOne({
-        _id: storefrontId,
-        type: "storefront",
-        isDeleted: false,
-      });
-
-      if (!storefront) {
-        return next(new CustomError(404, "Storefront not found"));
-      }
-    }
-
-    // Build query filter
-    const filter = {
-      isDeleted: false,
-      orderStatus: "completed", // Only include completed orders
-      paymentMethod: { $not: /^foc/i }, // Exclude FOC orders (tracked separately in FOC tab)
-    };
-
-    // Add storefrontId filter only if provided
-    if (storefrontId) {
-      filter.storefrontId = new mongoose.Types.ObjectId(storefrontId);
-    }
-
-    // Add date range filter using dateFilter utility
-    let parsedStartDate = null;
-    let parsedEndDate = null;
-    try {
-      const dateFilter = createDateFilter(req.query, "createdAt", false);
-      Object.assign(filter, dateFilter);
-
-      // Extract parsed dates from the filter for response
-      if (dateFilter.createdAt) {
-        if (dateFilter.createdAt.$gte) {
-          parsedStartDate = dateFilter.createdAt.$gte;
-        }
-        if (dateFilter.createdAt.$lte) {
-          parsedEndDate = dateFilter.createdAt.$lte;
-        }
-      }
-    } catch (error) {
-      // If it's a CustomError, pass it to error handler
-      if (error instanceof CustomError) {
-        return next(error);
-      }
-      // For other errors, wrap and pass
-      return next(new CustomError(400, error.message || "Invalid date filter"));
-    }
+  async (req, res) => {
+    const { filter, storefront } = await getProductSalesScope(req.query);
 
     // Aggregate product sales statistics
     const productSalesReport = await Order.aggregate([
@@ -1054,11 +1028,9 @@ export const getProductSalesReportByStorefrontId = asyncErrorHandler(
       }
     );
 
-    // Get date range info
-    const { startDate, endDate } = req.query;
     const dateRange = {
-      startDate: parsedStartDate || (startDate ? new Date(startDate) : null),
-      endDate: parsedEndDate || (endDate ? new Date(endDate) : null),
+      startDate: filter.createdAt?.$gte ?? null,
+      endDate: filter.createdAt?.$lte ?? null,
     };
 
     res.status(200).json({
@@ -1089,6 +1061,43 @@ export const getProductSalesReportByStorefrontId = asyncErrorHandler(
     });
   }
 );
+
+export const getProductSalesOrders = asyncErrorHandler(async (req, res) => {
+  const { inventoryId } = req.params;
+  if (!mongoose.isObjectIdOrHexString(inventoryId)) {
+    throw new CustomError(400, "Invalid inventory ID format");
+  }
+
+  const { filter } = await getProductSalesScope(req.query);
+  const productId = new mongoose.Types.ObjectId(inventoryId);
+  const orders = Order.find({ ...filter, "ordersProducts.inventoryId": productId })
+    .select("orderNumber paymentMethod creditPersonId customerInfo.name ordersProducts")
+    .populate("creditPersonId", "name phone")
+    .sort({ createdAt: -1, _id: -1 })
+    .lean()
+    .cursor();
+  const data = [];
+  for await (const order of orders) {
+    let quantity = 0;
+    let revenue = 0;
+    for (const item of order.ordersProducts) {
+      if (!productId.equals(item.inventoryId)) continue;
+      quantity += item.quantity;
+      revenue += item.quantity * item.unitPrice;
+    }
+    data.push({
+      _id: order._id,
+      orderNumber: order.orderNumber,
+      paymentMethod: order.paymentMethod,
+      customerName: order.creditPersonId?.name || order.customerInfo?.name || "",
+      customerPhone: order.creditPersonId?.phone || "",
+      quantity,
+      revenue,
+    });
+  }
+
+  res.json({ success: true, data });
+});
 
 // Get credit persona product report - shows what products a credit person bought and how much
 export const getCreditPersonaProductReport = asyncErrorHandler(

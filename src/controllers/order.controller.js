@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import Order from "../models/orders.model.js";
+import Order, { POS_ONLINE_METHODS } from "../models/orders.model.js";
 import StorefrontInventory from "../models/storefrontInventory.model.js";
 import Inventory from "../models/inventory.model.js";
 import CreditPerson from "../models/creditPersona.model.js";
@@ -11,7 +11,6 @@ import { createStockAuditLog } from "../services/stockAuditLog.service.js";
 import { getWholesalePrice, resolveUnitPrice } from "../utils/pricing.utils.js";
 import { deductStorefrontStock, requireMainStorefront } from "../services/sharedStock.service.js";
 
-const POS_ONLINE_METHODS = ["messenger", "viber", "tiktok"];
 const POS_ONLINE_PAYMENTS = ["cod", "cash_down"];
 const POS_ORDER_TYPES = ["all", "offline", "online"];
 
