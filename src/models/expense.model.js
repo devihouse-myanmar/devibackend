@@ -19,10 +19,15 @@ const expenseSchema = new mongoose.Schema(
       maxlength: [1000, "Notes cannot exceed 1000 characters"],
       default: "No notes available",
     },
+    expenseType: {
+      type: String,
+      enum: ["offline", "online", null],
+      default: null,
+    },
     locationId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "LocationProfile",
-      required: [true, "Location is required"],
+      default: null,
     },
     adminId: {
       type: mongoose.Schema.Types.ObjectId,

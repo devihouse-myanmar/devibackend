@@ -4,31 +4,37 @@ import Expense from "../models/expense.model.js";
 import mongoose from "mongoose";
 import { createDateFilter } from "../utils/dateFilter.utils.js";
 
+const EXPENSE_TYPES = ["offline", "online"];
+
 export const createExpense = asyncErrorHandler(async (req, res, next) => {
   const {
     category,
     amount,
     date,
     notes,
+    expenseType,
     locationId: bodyLocationId,
   } = req.body;
 
+  if (expenseType !== undefined && expenseType !== null && !EXPENSE_TYPES.includes(expenseType)) {
+    return next(new CustomError(400, "Invalid expense type. Must be 'offline' or 'online'."));
+  }
+
   // Use locationId from user if available, otherwise use from request body
-  // This allows owners and admins (who might not have locationId) to create expenses
-  const locationId = req.user.locationId || bodyLocationId;
+  const locationId = req.user.locationId || bodyLocationId || null;
   const adminId = req.user._id;
 
-  // Validate that locationId is provided
-  if (!locationId) {
+  // Validate that either expenseType or locationId is provided
+  if (!expenseType && !locationId) {
     return next(
       new CustomError(
         400,
-        "Location ID is required. Please provide locationId in the request body.",
+        "Expense type (offline/online) or Location ID is required.",
       ),
     );
   }
 
-  if (!mongoose.Types.ObjectId.isValid(locationId)) {
+  if (locationId && !mongoose.Types.ObjectId.isValid(locationId)) {
     return next(new CustomError(400, "Invalid location ID format"));
   }
   if (!mongoose.Types.ObjectId.isValid(adminId)) {
@@ -39,6 +45,7 @@ export const createExpense = asyncErrorHandler(async (req, res, next) => {
     amount,
     date,
     notes,
+    expenseType: expenseType || null,
     locationId,
     adminId,
   });
@@ -84,6 +91,7 @@ export const getExpenses = asyncErrorHandler(async (req, res, next) => {
     sortOrder = "desc",
     category,
     locationId,
+    expenseType,
   } = req.query;
 
   // Filter by softDeleted status if provided
@@ -115,6 +123,14 @@ export const getExpenses = asyncErrorHandler(async (req, res, next) => {
       return next(new CustomError(400, "Invalid location ID format"));
     }
     filter.locationId = locationId;
+  }
+
+  // Filter by expenseType (offline/online) if provided
+  if (expenseType) {
+    if (!EXPENSE_TYPES.includes(expenseType)) {
+      return next(new CustomError(400, "Invalid expense type. Must be 'offline' or 'online'."));
+    }
+    filter.expenseType = expenseType;
   }
 
   // Add date range filter using dateFilter utility
@@ -180,10 +196,14 @@ export const getExpenses = asyncErrorHandler(async (req, res, next) => {
 
 export const updateExpense = asyncErrorHandler(async (req, res, next) => {
   const { id } = req.params;
-  const { category, amount, date, notes } = req.body;
+  const { category, amount, date, notes, expenseType } = req.body;
 
   if (!mongoose.Types.ObjectId.isValid(id)) {
     return next(new CustomError(400, "Invalid expense ID format"));
+  }
+
+  if (expenseType !== undefined && expenseType !== null && !EXPENSE_TYPES.includes(expenseType)) {
+    return next(new CustomError(400, "Invalid expense type. Must be 'offline' or 'online'."));
   }
 
   // Get adminId from authenticated user
@@ -192,9 +212,14 @@ export const updateExpense = asyncErrorHandler(async (req, res, next) => {
     return next(new CustomError(400, "Invalid admin ID format"));
   }
 
+  const updateFields = { category, amount, date, notes, adminId };
+  if (expenseType !== undefined) {
+    updateFields.expenseType = expenseType;
+  }
+
   const expense = await Expense.findByIdAndUpdate(
     id,
-    { category, amount, date, notes, adminId },
+    updateFields,
     { new: true, runValidators: true },
   )
     .populate({

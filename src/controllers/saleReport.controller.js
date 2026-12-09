@@ -298,6 +298,12 @@ export const getPaymentMethodReportByStorefrontId = asyncErrorHandler(
       orderStatus: "completed", // Only include completed orders
       paymentType: "paid", // Only paid orders
       paymentMethod: { $not: /^foc/i }, // Exclude FOC orders (tracked separately in FOC tab)
+      ...(req.query.orderType === "offline"
+        ? {
+            orderSource: { $in: ["pos", null] },
+            posOrderMethod: { $nin: POS_ONLINE_METHODS },
+          }
+        : {}),
     };
 
     // Add storefrontId filter only if provided
@@ -627,6 +633,12 @@ export const getCreditSaleReportByStorefrontId = asyncErrorHandler(
       isDeleted: false,
       orderStatus: "completed", // Only include completed orders
       ...(req.query.paymentType ? { paymentType: req.query.paymentType } : {}),
+      ...(req.query.orderType === "offline"
+        ? {
+            orderSource: { $in: ["pos", null] },
+            posOrderMethod: { $nin: POS_ONLINE_METHODS },
+          }
+        : {}),
     };
 
     // Add storefrontId filter only if provided
@@ -797,16 +809,42 @@ export const getCreditSaleReportByStorefrontId = asyncErrorHandler(
   }
 );
 
+const SALES_CHANNELS = ["all", "online", "offline", "ecommerce"];
+
 async function getProductSalesScope(query) {
-  const { storefrontId } = query;
+  const { storefrontId, channel = "all" } = query;
+  if (!SALES_CHANNELS.includes(channel)) {
+    throw new CustomError(400, "Invalid sales channel");
+  }
+
+  let channelFilter;
+  if (channel === "online") {
+    channelFilter = { ...onlinePosOrderFilter, orderStatus: { $ne: "cancelled" } };
+  } else if (channel === "offline") {
+    channelFilter = {
+      orderSource: { $in: ["pos", null] },
+      posOrderMethod: { $nin: POS_ONLINE_METHODS },
+      orderStatus: "completed",
+    };
+  } else if (channel === "ecommerce") {
+    channelFilter = {
+      orderSource: "ecommerce",
+      orderStatus: "completed",
+    };
+  } else {
+    channelFilter = {
+      $or: [
+        { orderStatus: "completed" },
+        // Online POS checkout deducts stock, including legacy unpaid COD orders.
+        { ...onlinePosOrderFilter, orderStatus: { $ne: "cancelled" } },
+      ],
+    };
+  }
+
   const filter = {
     isDeleted: false,
     paymentMethod: { $not: /^foc/i },
-    $or: [
-      { orderStatus: "completed" },
-      // Online POS checkout deducts stock, including legacy unpaid COD orders.
-      { ...onlinePosOrderFilter, orderStatus: { $ne: "cancelled" } },
-    ],
+    ...channelFilter,
     ...createDateFilter(query, "createdAt"),
   };
   if (!storefrontId) return { filter, storefront: null };

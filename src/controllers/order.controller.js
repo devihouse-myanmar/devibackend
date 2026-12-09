@@ -460,6 +460,7 @@ export const getAllOrders = asyncErrorHandler(async (req, res, next) => {
 
   // Extract query parameters
   const {
+    storefrontId,
     paymentType,
     paymentMethod,
     creditPersonId,
@@ -468,7 +469,15 @@ export const getAllOrders = asyncErrorHandler(async (req, res, next) => {
     paymentStatus,
     posOrderType,
     posOrderMethod,
+    channel,
   } = req.query;
+
+  if (storefrontId !== undefined && storefrontId !== "" && storefrontId !== "all") {
+    if (!mongoose.Types.ObjectId.isValid(storefrontId)) {
+      return next(new CustomError(400, "Invalid storefront ID format"));
+    }
+    filter.storefrontId = new mongoose.Types.ObjectId(storefrontId);
+  }
 
   // Add orderSource filter if provided (pos or ecommerce)
   if (orderSource !== undefined && orderSource !== "") {
@@ -487,6 +496,19 @@ export const getAllOrders = asyncErrorHandler(async (req, res, next) => {
       throw new CustomError(400, "Invalid online POS order method");
     }
     filter.posOrderMethod = posOrderMethod;
+  }
+  if (channel !== undefined && channel !== "" && channel !== "all") {
+    if (channel === "online") {
+      filter.orderSource = { $in: ["pos", null] };
+      filter.posOrderMethod = { $in: POS_ONLINE_METHODS };
+    } else if (channel === "offline") {
+      filter.orderSource = { $in: ["pos", null] };
+      filter.posOrderMethod = { $nin: POS_ONLINE_METHODS };
+    } else if (channel === "ecommerce") {
+      filter.orderSource = "ecommerce";
+    } else {
+      throw new CustomError(400, "Invalid sales channel");
+    }
   }
 
   // Add orderStatus filter if provided
