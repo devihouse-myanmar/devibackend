@@ -4,14 +4,30 @@
  * Implements business rules R1 - R4 from STOREFRONT_DISCOUNT_PLAN.md.
  */
 
+export const DISCOUNT_CHANNELS = ["all", "ecommerce", "pos"];
+
+/**
+ * Checks whether a discount rule applies to the requested sales channel.
+ * @param {Object} discount
+ * @param {"all"|"ecommerce"|"pos"} [channel]
+ * @returns {boolean}
+ */
+export const discountAppliesToChannel = (discount, channel) => {
+  if (!channel || channel === "all") return true;
+  const ruleChannel = discount?.channel || "all";
+  return ruleChannel === "all" || ruleChannel === channel;
+};
+
 /**
  * Checks whether a discount object is currently effective (Rule R2).
  * @param {Object} discount
  * @param {Date} [now]
+ * @param {"all"|"ecommerce"|"pos"} [channel]
  * @returns {boolean}
  */
-export const isDiscountEffective = (discount, now = new Date()) => {
+export const isDiscountEffective = (discount, now = new Date(), channel) => {
   if (!discount || !discount.isActive) return false;
+  if (!discountAppliesToChannel(discount, channel)) return false;
   const value = Number(discount.value) || 0;
   if (value <= 0) return false;
 
@@ -34,10 +50,12 @@ export const isDiscountEffective = (discount, now = new Date()) => {
  * Calculates per-unit MMK discount amount (Rule R3).
  * @param {number} sellingPrice
  * @param {Object} discount
+ * @param {Date} [now]
+ * @param {"all"|"ecommerce"|"pos"} [channel]
  * @returns {number} whole MMK amount, clamped to sellingPrice
  */
-export const getDiscountAmount = (sellingPrice, discount) => {
-  if (!discount || !isDiscountEffective(discount)) return 0;
+export const getDiscountAmount = (sellingPrice, discount, now = new Date(), channel) => {
+  if (!discount || !isDiscountEffective(discount, now, channel)) return 0;
   const price = Math.max(0, Number(sellingPrice) || 0);
   const value = Math.max(0, Number(discount.value) || 0);
 
@@ -88,6 +106,7 @@ export const getWholesalePrice = (inventory, qty) => {
  * @param {number} [params.quantity=1] - Order quantity
  * @param {Date} [params.now=new Date()]
  * @param {boolean} [params.applyWholesale=true] - Whether to apply wholesale tier pricing
+ * @param {"all"|"ecommerce"|"pos"} [params.channel] - Optional sales channel filter
  * @returns {{
  *   unitPrice: number,
  *   originalUnitPrice: number,
@@ -101,16 +120,17 @@ export const resolveUnitPrice = ({
   quantity = 1,
   now = new Date(),
   applyWholesale = true,
+  channel,
 }) => {
   const originalUnitPrice = Math.max(0, Number(inventory?.sellingPrice) || 0);
   const discountObj = stockRecord?.discount;
-  const isEffective = isDiscountEffective(discountObj, now);
+  const isEffective = isDiscountEffective(discountObj, now, channel);
 
   let discountedPrice = originalUnitPrice;
   let discountAmount = 0;
 
   if (isEffective) {
-    discountAmount = getDiscountAmount(originalUnitPrice, discountObj);
+    discountAmount = getDiscountAmount(originalUnitPrice, discountObj, now, channel);
     discountedPrice = Math.max(0, Math.round(originalUnitPrice - discountAmount));
   }
 

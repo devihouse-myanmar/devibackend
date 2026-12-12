@@ -632,7 +632,8 @@ export const getCreditSaleReportByStorefrontId = asyncErrorHandler(
     const filter = {
       isDeleted: false,
       orderStatus: "completed", // Only include completed orders
-      ...(req.query.paymentType ? { paymentType: req.query.paymentType } : {}),
+      paymentType: "credit", // Only credit orders
+      paymentMethod: { $not: /^foc/i }, // Exclude FOC orders (tracked separately in FOC tab)
       ...(req.query.orderType === "offline"
         ? {
             orderSource: { $in: ["pos", null] },

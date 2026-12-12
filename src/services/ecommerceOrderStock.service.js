@@ -53,7 +53,7 @@ async function resolveEcommerceLines(items, { storefront, publishedOnly }, sessi
     if (available < quantity) {
       throw new CustomError(publishedOnly ? 409 : 400, `${product.productName} has only ${available} in stock. Please update your cart.`, "INSUFFICIENT_STOCK");
     }
-    const pricing = resolveUnitPrice({ inventory: product, stockRecord: stock, quantity, applyWholesale: false });
+    const pricing = resolveUnitPrice({ inventory: product, stockRecord: stock, quantity, applyWholesale: false, channel: "ecommerce" });
     return {
       label: product.productName,
       line: { inventoryId: product._id, quantity, unitPrice: pricing.unitPrice,
