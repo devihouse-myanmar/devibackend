@@ -90,6 +90,7 @@ export const resolveEcommercePrice = (sellingPrice, discount, now) => {
     quantity: 1,
     now,
     applyWholesale: false,
+    channel: "ecommerce",
   });
   return {
     originalPrice,

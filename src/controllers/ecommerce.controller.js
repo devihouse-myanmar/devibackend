@@ -654,6 +654,7 @@ export const getEcommerceProducts = asyncErrorHandler(
         quantity: 1,
         now: nowFlat,
         applyWholesale: false,
+        channel: "ecommerce",
       });
 
       const discountedPrice = pricing.unitPrice;
@@ -839,6 +840,7 @@ export const getEcommerceProductById = asyncErrorHandler(
           quantity: 1,
           now,
           applyWholesale: false,
+          channel: "ecommerce",
         });
 
         const discountedPrice = pricing.unitPrice;

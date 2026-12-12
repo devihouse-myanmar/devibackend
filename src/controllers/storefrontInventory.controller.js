@@ -2,7 +2,7 @@ import StorefrontInventory from "../models/storefrontInventory.model.js";
 import Inventory from "../models/inventory.model.js";
 import LocationProfile from "../models/locationProfile.model.js";
 import { asyncErrorHandler } from "../utils/asyncErrorHandler.js";
-import { resolveUnitPrice, isDiscountEffective } from "../utils/pricing.utils.js";
+import { resolveUnitPrice, isDiscountEffective, DISCOUNT_CHANNELS } from "../utils/pricing.utils.js";
 import CustomError from "../utils/customError.js";
 import mongoose from "mongoose";
 import {
@@ -432,6 +432,7 @@ export const getAllStorefrontInventory = asyncErrorHandler(
         inventory: inv,
         stockRecord: item,
         quantity: 1,
+        channel: "pos",
       });
       return {
         ...item,
@@ -764,6 +765,7 @@ export const updateStorefrontInventoryDiscount = asyncErrorHandler(
         startDate: null,
         endDate: null,
         isActive: false,
+        channel: "all",
         updatedBy: req.user?._id || null,
       };
       stockRecord.lastUpdated = new Date();
@@ -776,7 +778,7 @@ export const updateStorefrontInventoryDiscount = asyncErrorHandler(
       });
     }
 
-    const { type, value, startDate, endDate, isActive } = discountData;
+    const { type, value, startDate, endDate, isActive, channel } = discountData;
 
     const inventoryItem = stockRecord.inventoryId;
     const sellingPrice = inventoryItem
@@ -786,6 +788,14 @@ export const updateStorefrontInventoryDiscount = asyncErrorHandler(
     const discountType = type || stockRecord.discount?.type || "percentage";
     if (!["percentage", "fixed"].includes(discountType)) {
       return next(new CustomError(400, "Discount type must be percentage or fixed"));
+    }
+
+    const discountChannel =
+      channel || stockRecord.discount?.channel || "all";
+    if (!DISCOUNT_CHANNELS.includes(discountChannel)) {
+      return next(
+        new CustomError(400, "Discount channel must be all, ecommerce, or pos"),
+      );
     }
 
     const numValue =
@@ -837,6 +847,7 @@ export const updateStorefrontInventoryDiscount = asyncErrorHandler(
       startDate: parsedStart,
       endDate: parsedEnd,
       isActive: activeFlag,
+      channel: discountChannel,
       updatedBy: req.user?._id || null,
     };
 
@@ -847,6 +858,7 @@ export const updateStorefrontInventoryDiscount = asyncErrorHandler(
       inventory: inventoryItem,
       stockRecord,
       quantity: 1,
+      channel: "pos",
     });
 
     const populatedRecord = await StorefrontInventory.findById(stockRecord._id)
@@ -936,6 +948,7 @@ export const bulkUpdateStorefrontDiscount = asyncErrorHandler(
             startDate: null,
             endDate: null,
             isActive: false,
+            channel: "all",
             updatedBy: req.user?._id || null,
           },
           lastUpdated: new Date(),
@@ -959,6 +972,13 @@ export const bulkUpdateStorefrontDiscount = asyncErrorHandler(
     const discountType = discount.type || "percentage";
     if (!["percentage", "fixed"].includes(discountType)) {
       return next(new CustomError(400, "Discount type must be percentage or fixed"));
+    }
+
+    const discountChannel = discount.channel || "all";
+    if (!DISCOUNT_CHANNELS.includes(discountChannel)) {
+      return next(
+        new CustomError(400, "Discount channel must be all, ecommerce, or pos"),
+      );
     }
 
     const numValue = Number(discount.value);
@@ -1072,6 +1092,7 @@ export const bulkUpdateStorefrontDiscount = asyncErrorHandler(
       endDate: parsedEnd,
       isActive:
         discount.isActive !== undefined ? Boolean(discount.isActive) : numValue > 0,
+      channel: discountChannel,
       updatedBy: req.user?._id || null,
     };
 

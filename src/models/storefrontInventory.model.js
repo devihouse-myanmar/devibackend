@@ -67,6 +67,14 @@ const storefrontInventorySchema = new mongoose.Schema(
         },
       },
       isActive: { type: Boolean, default: false },
+      channel: {
+        type: String,
+        enum: {
+          values: ["all", "ecommerce", "pos"],
+          message: "Discount channel must be all, ecommerce, or pos",
+        },
+        default: "all",
+      },
       updatedBy: {
         type: mongoose.Schema.Types.ObjectId,
         ref: "Admin",

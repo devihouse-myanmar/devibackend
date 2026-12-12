@@ -262,6 +262,7 @@ export const createOrder = asyncErrorHandler(async (req, res, next) => {
               inventory: inventoryItem,
               stockRecord,
               quantity: product.quantity,
+              channel: "pos",
             });
 
             const unitPrice = pricing.unitPrice;
@@ -1031,6 +1032,7 @@ export const addOrderItems = asyncErrorHandler(async (req, res, next) => {
           inventory: inventoryItem,
           stockRecord,
           quantity: item.quantity,
+          channel: "pos",
         });
         const unitPrice = pricing.unitPrice;
 
@@ -1048,6 +1050,7 @@ export const addOrderItems = asyncErrorHandler(async (req, res, next) => {
             inventory: inventoryItem,
             stockRecord,
             quantity: newTotalQty,
+            channel: "pos",
           });
           order.ordersProducts[existingItemIndex].quantity = newTotalQty;
           order.ordersProducts[existingItemIndex].unitPrice =
@@ -1777,6 +1780,7 @@ export const updateEntireOrder = asyncErrorHandler(async (req, res, next) => {
             inventory: invItem,
             stockRecord,
             quantity: qty,
+            channel: "pos",
           });
           unitPrice = pricing.unitPrice;
           originalUnitPrice = pricing.originalUnitPrice;
